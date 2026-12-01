@@ -12,8 +12,7 @@
 - 新增 `src/device-sign.mjs`：读本机 Croli 客户端注册的设备私钥（Windows 凭据管理器
   `secret:free-device-key.croli`，PKCS#8 ECDSA P-256），按网关要求算每次请求的设备签名，
   补齐 `x-croli-device-id` / `x-croli-timestamp` / `x-croli-nonce` / `x-croli-signature` 四个头。
-  `device_id` = `sha256(0x04||X||Y)`，签名串是六行 `
-` 连接的 canonical，`base64url(DER)`。
+  `device_id` = `sha256(0x04||X||Y)`，签名串是六行、以换行（LF）连接的 canonical，`base64url(DER)`。
 - `forwardRequest` 转发前统一重签，并丢掉外部透传的旧设备头（透传会变成
   `missing_signature` / `bad_signature`）。`OFFICIAL_UA` 换成官方客户端的 Firefox 140 串。
 - `/v1/models` 也走同一套签名。之前目录请求不带签名被上游按旧客户端回 403，
