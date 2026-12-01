@@ -24,7 +24,7 @@
 | 资产 | 数量 |
 |---|---:|
 | `src/` 模块 | 34 个 |
-| `tests/` | 35 个 / 438 条 |
+| `tests/` | 35 个 / 439 条 |
 | 对外模型 | 静态表 8 个，按上游目录过滤后展示 |
 | 图片实测 | 4 / 4 通过 |
 | 独立流式实测 | 4 / 4 通过 |
@@ -32,7 +32,7 @@
 已验证：
 
 - `node scripts/check.mjs`：45 通过 / 0 警告 / 0 失败；
-- `node --test`：438 通过 / 0 失败；`npm run test:ci`（无本机设备凭据）同样 438 通过；
+- `node --test`：439 通过 / 0 失败；`npm run test:ci`（无本机设备凭据）同样 439 通过；
 - `node scripts/check-ua.mjs .` 与 `check-error-codes.mjs`：0 失败；`check-docs` 4 通过；
 - `node scripts/privacy-scan.mjs`：PASS；
 - `npm pack --dry-run`：119 个文件，含 README、CHANGELOG、docs、测试与 Croli 适配层；

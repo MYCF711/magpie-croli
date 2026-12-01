@@ -54,7 +54,7 @@
   以及登录持久化、relay 失败保留 Key、官方客户端先续期三条用例。
 - 新增 `npm run test:ci`（`CROLI_DEVICE_KEY_DISABLE=1`）模拟 GitHub 的无本机凭据环境；
   `pre-push` 全档改用它，避免「本地全绿、CI 语义测试红」。
-- `src/` 34 个模块 / `tests/` 35 个文件 / 438 条用例；
+- `src/` 34 个模块 / `tests/` 35 个文件 / 439 条用例；
   `node scripts/check.mjs` 45/45、`check-ua` 0 失败、`privacy-scan` 0 处、`check-docs` 全过。
 
 ### 吸收时改掉的三处（没照抄）

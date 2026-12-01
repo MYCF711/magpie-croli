@@ -105,8 +105,11 @@ test("设备身份只在进程内缓存，不往磁盘写私钥", () => {
   const home = mkdtempSync(join(tmpdir(), "croli-device-"))
   try {
     resetDeviceIdentityCache()
+    // platform 必须显式注入：这条用例验的是「读到私钥之后怎么用」，
+    // 而读凭据本身是 Windows 专有 —— 不注入的话 Linux runner 会直接返回 null。
     const identity = loadDeviceIdentity({
       exec: () => pkcs8,
+      platform: "win32",
       env: { ...process.env, USERPROFILE: home, HOME: home, CROLI_DEVICE_KEY_DISABLE: "0" },
     })
     assert.equal(identity.deviceId, deviceIdOf(identity.publicKey))
@@ -114,10 +117,20 @@ test("设备身份只在进程内缓存，不往磁盘写私钥", () => {
     assert.deepEqual(readdirSync(home), [])
     // 第二次调用命中进程内缓存，不再握手。
     let calls = 0
-    loadDeviceIdentity({ exec: () => { calls += 1; return pkcs8 }, env: { ...process.env, CROLI_DEVICE_KEY_DISABLE: "0" } })
+    loadDeviceIdentity({ exec: () => { calls += 1; return pkcs8 }, platform: "win32", env: { ...process.env, CROLI_DEVICE_KEY_DISABLE: "0" } })
     assert.equal(calls, 0)
   } finally {
     resetDeviceIdentityCache()
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+test("非 Windows 平台不尝试读凭据，返回 null 而不是抛错", () => {
+  resetDeviceIdentityCache()
+  const identity = loadDeviceIdentity({
+    exec: () => { throw new Error("非 Windows 不应该执行 PowerShell") },
+    platform: "linux",
+    env: { ...process.env, CROLI_DEVICE_KEY_DISABLE: "0" },
+  })
+  assert.equal(identity, null)
 })

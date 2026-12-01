@@ -65,9 +65,15 @@ if ([string]::IsNullOrWhiteSpace($value)) { exit 3 }
 [Console]::Out.Write($value)
 `
 
-/** 从 Windows 凭据管理器读出 PKCS#8 base64（失败返回 null）。 */
-export function readCredentialFromWindows({ exec = execFileSync, env = process.env } = {}) {
-  if (process.platform !== "win32") return null
+/**
+ * 从 Windows 凭据管理器读出 PKCS#8 base64（失败返回 null）。
+ *
+ * `platform` 可注入：读凭据本身是 Windows 专有（PowerShell + advapi32），
+ * 但「读到之后怎么用」的路径（缓存、签名、缺凭据的出口）在 Linux 上也必须能测。
+ * 不给 `exec` 时按真实平台判断；给了就按调用方指定的平台跑，测试因此不必依赖 runner 的系统。
+ */
+export function readCredentialFromWindows({ exec = execFileSync, env = process.env, platform = process.platform } = {}) {
+  if (platform !== "win32") return null
   const script = POWERSHELL_READ.replace("${CREDENTIAL_TARGET}", CREDENTIAL_TARGET)
   try {
     const out = exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
@@ -109,14 +115,14 @@ let memo = null
 /**
  * 读取本机设备身份。进程内缓存一次，之后直接用。
  *
- * @param {{ exec?: Function, env?: object, refresh?: boolean }} [options]
+ * @param {{ exec?: Function, env?: object, platform?: string, refresh?: boolean }} [options]
  * @returns {{ key: import("node:crypto").KeyObject, publicKey: import("node:crypto").KeyObject, deviceId: string, pkcs8: string } | null}
  */
-export function loadDeviceIdentity({ exec, env = process.env, refresh = false } = {}) {
+export function loadDeviceIdentity({ exec, env = process.env, platform = process.platform, refresh = false } = {}) {
   // 测试/CI 用：显式关掉本机凭据，验证「没有设备私钥」的机器也能跑全部用例。
   if (env?.CROLI_DEVICE_KEY_DISABLE === "1") return null
   if (!refresh && memo) return memo
-  const b64 = readCredentialFromWindows({ exec, env })
+  const b64 = readCredentialFromWindows({ exec, env, platform })
   if (!b64) return null
   const identity = identityFromPkcs8(b64)
   memo = identity
