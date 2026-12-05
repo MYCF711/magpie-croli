@@ -170,15 +170,22 @@ function importedRecord(imported, auth, now) {
  * 一次性 `refresh_token` 用完就换新的：只有能确认「写回这份文件是写自己的」
  * 时才允许花掉它，否则新 token 无处安放，下次必然 `invalid_grant`。
  * 这是「多账号里只坏一个」与「多账号全坏」的分界。
+ *
+ * 返回值分三种，调用方据此给出不同的下一步：
+ *   `true`  = 文件属于本账号；
+ *   `false` = 文件明确属于**另一个** uid（本机客户端换号了）；
+ *   `null`  = 判断不了（没有文件、读失败、账号缺 uid）—— 不要当成「别人的」。
  */
 export async function desktopSessionOwnedBy(auth, { env = process.env } = {}) {
+  const expected = expectedUid(auth)
+  if (!expected) return null
   try {
-    const expected = expectedUid(auth)
-    if (!expected) return false
     const desktop = await readDesktopAuth(env)
-    return jwtSub(desktop.access_token) === expected
+    const sub = jwtSub(desktop.access_token)
+    if (!sub) return null
+    return sub === expected
   } catch {
-    return false
+    return null
   }
 }
 

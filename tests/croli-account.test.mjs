@@ -561,3 +561,33 @@ test("没有续期函数时保持原样抛出，不静默吞错", async () => {
     (error) => error.status === 401,
   )
 })
+
+// 三态返回：false（是别人的）与 null（判断不了）必须分开 ——
+// 前者是「本机客户端换号了」，后者是「没文件/读失败」，对用户是两句话。
+test("桌面归属三态：自己的 true、别人的 false、判断不了 null", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "croli-owner-tristate-"))
+  try {
+    const fileB = join(dir, "b.json")
+    await writeFile(fileB, JSON.stringify({ access_token: fakeJwt({ sub: "user_B" }) }))
+    assert.equal(await desktopSessionOwnedBy(account(), { env: { CROLI_AUTH_FILE: fileB } }), false, "别人的文件 → false")
+
+    const mine = join(dir, "mine.json")
+    await writeFile(mine, JSON.stringify({ access_token: fakeJwt({ sub: "user_test" }) }))
+    assert.equal(await desktopSessionOwnedBy(account(), { env: { CROLI_AUTH_FILE: mine } }), true, "自己的文件 → true")
+
+    // 没有文件 / 读不到 → null，不能当成「别人的」
+    assert.equal(
+      await desktopSessionOwnedBy(account(), { env: { CROLI_AUTH_FILE: join(dir, "missing.json") } }),
+      null,
+      "读不到 → null",
+    )
+    // 账号自己没有 uid → 无法判断 → null
+    assert.equal(
+      await desktopSessionOwnedBy({ type: "oauth", access: "csk_x", metadata: {} }, { env: { CROLI_AUTH_FILE: mine } }),
+      null,
+      "账号缺 uid → null",
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

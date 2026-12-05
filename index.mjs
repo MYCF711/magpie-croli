@@ -21,6 +21,7 @@ import {
   resolveExistingAccountLabel,
   isAccountSessionRejected,
   withAccountSessionRecovery,
+  desktopSessionOwnedBy,
 } from "./src/croli-account.mjs"
 import { readPreferredUid } from "./src/preferred.mjs"
 import {
@@ -433,16 +434,32 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
         // 用户既看不出发生了什么，也看不出该做什么；而模型调用走的是它自己的网关 Key，
         // 这里必须说清「聊天不受影响 + 怎么恢复」（#5）。
         const rejected = creditResult.status === "rejected" && isAccountSessionRejected(creditResult.reason)
-        const rejectionHint = "账户会话已被上游拒绝（常见原因：本机客户端登录了另一个 Croli 账号、旧会话被吊销）。"
-          + "模型调用与网关 Key 不受影响；如需恢复积分与邀请统计，对这个账号重新做一次导入即可"
-        if (rejected) errors.length = 0
+        // 同样是 401，用户的下一步并不一样，所以先判断本机登录文件现在归谁：
+        //   false = 本机客户端已换号，这个账号的会话被挤掉了 → 想用它就换回去再导入；
+        //   true  = 文件仍是本账号的 → 会话被上游吊销 → 重新导入；
+        //   null  = 判断不了（没文件/读失败）→ 不替用户断言是哪种，只给通用动作。
+        // 原来三种情况用同一句话，用户照着做有一半是白跑。
+        let rejectionHint = ""
+        if (rejected) {
+          errors.length = 0
+          const owned = await desktopSessionOwnedBy(auth).catch(() => null)
+          rejectionHint = owned === false
+            ? "本机 Croli 客户端当前登录的是另一个账号，这个账号的会话因此被挤掉。"
+              + "如需恢复积分与邀请统计，请先在客户端登录回这个账号，再对它做一次导入"
+            : owned === true
+              ? "账户会话已被上游吊销（本机登录的仍是这个账号）。如需恢复积分与邀请统计，对这个账号重新做一次导入即可"
+              : "账户会话已被上游拒绝。如需恢复积分与邀请统计，对这个账号重新做一次导入即可"
+        }
         if (windows.length > 0) {
           return { plan: rejected ? "Croli · 账户会话待续" : "Croli · 积分暂不可用", windows }
         }
         return {
           plan: "Croli",
           windows: [],
-          error: `${rejected ? rejectionHint : errors.filter(Boolean).join(" · ")}；模型调用不受影响`,
+          // 会话问题单独成句，不再和网关 Key 的结论拼在一起（免得重复「不受影响」）
+          error: rejected
+            ? `${rejectionHint}；模型调用不受影响（网关 Key 仍然有效）`
+            : `${errors.filter(Boolean).join(" · ")}；模型调用不受影响`,
         }
       },
 
