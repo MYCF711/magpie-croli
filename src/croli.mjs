@@ -105,6 +105,33 @@ async function fetchJson(url, { key, fetchImpl = fetch, timeoutMs = 30_000, meth
   return data
 }
 
+/**
+ * 设备签名头；**本机没有设备凭据时返回空对象**，让请求不签名发出去。
+ *
+ * 为什么不能直接抛：0.1.11 把设备签名接进转发链路时，用的是「读不到凭据就抛错」。
+ * 在没有凭据的机器上（macOS / Linux / 没装官方客户端的 Windows）这等于**请求根本不出门**：
+ * 用户看到的是插件自己编的 400「未找到 Croli 设备凭据」，而上游一次都没被问过。
+ *
+ * 而 0.1.7（还没有设备签名）发的是不带这四个头的请求，用户在 #5 里报告那种状态下
+ * **聊天是能用的** —— 也就是说上游对这些账号并没有强制验签。把「本地直接拒绝」
+ * 换成「照 0.1.7 发出去，让上游决定」，严格好于现状：能用的场景恢复可用，
+ * 真被上游拦住时拿到的也是上游原文（会被 status.mjs 识别成 croli_device_gate 降级成模型级 404，
+ * 不会把账号标成登录失效）。
+ *
+ * **凭据损坏仍然抛**（`device_key_corrupt`）：那是 0.1.12 有意做的可读文案，
+ * 用户重开客户端登录一次就能修好，静默忽略只会把可诊断的状态藏起来。
+ * 区分点就在错误码：`croli_device_credential_missing` = 这台机器本来就没有，放行；
+ * 其余（含损坏）= 有东西但不对，照旧报错。
+ */
+function deviceHeadersOrEmpty(input) {
+  try {
+    return deviceSignHeaders(input)
+  } catch (error) {
+    if (error?.code === "croli_device_credential_missing") return {}
+    throw error
+  }
+}
+
 export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity } = {}) {
   const key = assertKey(auth)
   const url = `${BASE}/models`
@@ -112,7 +139,8 @@ export async function fetchLiveModels(auth, { fetchImpl = fetch, deviceIdentity 
     key,
     fetchImpl,
     // /v1/models 也走设备门槛：不签名会被上游当成旧客户端直接 403（access_denied）。
-    extraHeaders: deviceSignHeaders({ sk: key, method: "GET", url, body: null, identity: deviceIdentity }),
+    // 没有凭据的机器上退化成不签名请求，宁可让上游判，也不要本地就失败。
+    extraHeaders: deviceHeadersOrEmpty({ sk: key, method: "GET", url, body: null, identity: deviceIdentity }),
   })
   if (!Array.isArray(data.data)) throw fail("Croli /models 缺少 data 数组", 502, CODES.upstreamError)
   const present = new Set(data.data.map((row) => row?.id).filter(Boolean))
@@ -268,7 +296,7 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
   const method = init?.method ?? request?.method ?? "POST"
   try {
     // deviceIdentity 只给测试注入固定密钥用；生产路径留空，由本机凭据管理器读取。
-    Object.assign(headers, deviceSignHeaders({ sk: key, method, url, body: body ?? null, identity: deviceIdentity }))
+    Object.assign(headers, deviceHeadersOrEmpty({ sk: key, method, url, body: body ?? null, identity: deviceIdentity }))
   } catch (error) {
     return errorResponse(error?.message ?? String(error), 400, CODES.invalidRequest)
   }

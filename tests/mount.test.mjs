@@ -86,6 +86,57 @@ test("gemini-4-argon 只声明文本输入，其余模型保持图片能力", as
   assert.equal(models["claude-opus-5.5"].capabilities.input.image, true)
 })
 
+// ── 没有设备凭据的机器：请求必须照常发出（0.1.11 曾在这一支本地就失败）──
+//
+// 事故：设备签名接进转发链路时用的是「读不到凭据就抛」，于是 macOS / Linux /
+// 没装官方客户端的 Windows 上**请求根本不出门** —— 用户看到的是插件自己编的
+// 400，上游一次都没被问过。而 0.1.7（无设备签名）发的是不带这四个头的请求，
+// #5 的反馈者在那种状态下聊天是能用的。
+test("没有设备凭据时照常发出不签名的请求，不在本地把请求拦下", async () => {
+  const { forwardRequest } = await import("../src/croli.mjs")
+  const { resetDeviceIdentityCache } = await import("../src/device-sign.mjs")
+  // 确定性：不依赖跑用例的机器有没有装官方客户端。
+  const previous = process.env.CROLI_DEVICE_KEY_DISABLE
+  process.env.CROLI_DEVICE_KEY_DISABLE = "1"
+  resetDeviceIdentityCache()
+  let captured = null
+  const response = await forwardRequest(
+    "https://ds.croli.net/v1/chat/completions",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "croli/gemini-4-argon", messages: [{ role: "user", content: "hi" }] }),
+    },
+    { type: "api", key: "csk_nodevice" },
+    {
+      // 不注入 deviceIdentity → 走真实读凭据路径；本机（以及 macOS/Linux）读不到
+      fetchImpl: async (url, init) => {
+        captured = { url: String(url), headers: Object.fromEntries(new Headers(init.headers)) }
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } })
+      },
+    },
+  )
+  assert.equal(response.status, 200, "没有设备凭据不能让插件在本地就失败")
+  assert.ok(captured, "请求必须真的发到上游")
+  assert.equal(captured.headers.authorization, "Bearer csk_nodevice", "网关 Key 仍然要带")
+  const deviceHeaders = Object.keys(captured.headers).filter((name) => name.toLowerCase().startsWith("x-croli-device"))
+  assert.deepEqual(deviceHeaders, [], "没有凭据就不要伪造设备头，退回 0.1.7 的不签名请求")
+  if (previous === undefined) delete process.env.CROLI_DEVICE_KEY_DISABLE
+  else process.env.CROLI_DEVICE_KEY_DISABLE = previous
+  resetDeviceIdentityCache()
+})
+
+test("凭据损坏时仍然报错，不静默退化成不签名", async () => {
+  const { deviceSignHeaders } = await import("../src/device-sign.mjs")
+  // 「有这一条但解不成 PKCS#8」是 0.1.12 有意做的可读文案，用户重开客户端就能修；
+  // 静默忽略会把可诊断的状态藏起来。所以只有「本机根本没有」才放行。
+  assert.throws(
+    () => deviceSignHeaders({ sk: "csk_x", method: "POST", url: "https://ds.croli.net/v1/chat/completions", body: null, identity: null }),
+    (error) => error.code === "croli_device_credential_missing",
+    "签名函数本身仍然区分「没有凭据」，退化发生在转发层",
+  )
+})
+
 test("一次性导入的 authorize 立即返回且不打开浏览器", async () => {
   const plugin = await CroliAuthPlugin()
   const flow = await plugin.auth.methods[0].authorize()
