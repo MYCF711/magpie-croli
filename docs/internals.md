@@ -101,9 +101,13 @@ DSH / 其他 OpenAI 客户端
 | `gpt-5.6-sol` | `gpt-5.6-sol` | 1,000,000 | 128,000 |
 | `gpt-5.6-luna` | `gpt-5.6-luna` | 1,000,000 | 128,000 |
 | `claude-opus-5.5` | `group/auto-claude-opus-5-5`，响应头另标 OpenRouter Claude Opus 5.5 | 1,000,000 | 128,000 |
-| `claude-sonnet-5-5` | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| `claude-sonnet-5` | `claude-sonnet-5` | 1,000,000 | 128,000 |
+| `grok-4.6` | `x-ai/grok-4.6` | 500,000 | 450,000 |
+| `gemini-4-argon` | `windsurf/gemini-4-argon-high` | 1,048,576 | 65,536 |
 
-上下文与输出上限来自上游实时目录和官方文档，不是脚手架占位值。已实测的模型都识别了测试图中的 `MAGPIE`，因此显式声明 `capabilities.input.image: true`；`gpt-6.1-sol` / `gpt-5.6-sol` / `gpt-5.6-luna` / `claude-sonnet-5-5` 只实测了文本，上游标识按同 ID 透传、未单独抓包核对。静态表里仍保留 `gpt-6-luna` 和 `grok-4.6` 用于排序，但上游目录已下架，`fetchLiveModels` 会把它们过滤掉，不会出现在模型列表里。
+上下文与输出上限来自上游实时目录和官方文档，不是脚手架占位值。已实测的模型都识别了测试图中的 `MAGPIE`，因此显式声明 `capabilities.input.image: true`；`gpt-6.1-sol` / `gpt-5.6-sol` / `gpt-5.6-luna` / `claude-sonnet-5` 只实测了文本，上游标识按同 ID 透传、未单独抓包核对。静态表里仍保留 `gpt-6-luna` 和 `grok-4.6` 用于排序，但上游目录已下架，`fetchLiveModels` 会把它们过滤掉，不会出现在模型列表里。
+
+`gemini-4-argon`（0.1.17，来自 PR #4）是唯一标了 `vision: false` 的条目：作者实测文本 200、带图请求网关连续 502，所以 `staticModels()` 只声明文本输入。这个字段只影响**声明**，不影响转发 —— 真要发图仍然会发出去，只是宿主不会再主动派图给它。
 
 ## 错误分类
 

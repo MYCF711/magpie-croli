@@ -1,5 +1,54 @@
 # 更新记录
 
+## 0.1.17 — 2026-12-06
+
+**吸收 PR #4：实测可用的 `gemini-4-argon`（只声明文本）；macOS 一次性导入能找到桌面版登录态**
+
+感谢 [@Rick-Hlp](https://github.com/Rick-Hlp)（PR #4）。两条都先在本地复现再合入。
+
+### `gemini-4-argon`（作者实测，本仓库未复验网关）
+
+- 作者的实测记录：2026-11-22 账号 `GET /v1/models` 返回它，文本请求 HTTP 200（上游回显
+  `windsurf/gemini-4-argon-high`）；带图请求网关**连续两次 `502 Bad gateway`**。
+  这是事实陈述，采纳。**没有把它标 `free`** —— 上游没有给「这个模型免费」的计费声明，
+  而 `rate: 0` / 「实测能调通」都不构成免费依据（[AGENTS 坑表第 2 条](./AGENTS.md)）。
+  条目照旧 `free: false`，试用额度用完一样进积分。
+- 因此新增 `vision: false` 这一个 spec 字段，`staticModels()` 读它：这类模型
+  `modalities.input` 只写 `["text"]`、`capabilities.attachment` / `input.image` 为 `false`，
+  不让宿主把图片派给它（它会 502，而不是给出可读的「不支持图片」）。其余模型不变。
+- 窗口 1,048,576 / 65,536 与 magpie 模型库 `google/gemini-4-argon` 一致（本机模型库核对过）。
+- 同一份 `/v1/models` 里另外几条作者实测仍不可用，**故意不加**：`claude-fable-5-2` 与
+  `deepseek-v4-flash` 回 400「isn't included in OpenCode Go」，小写 `deepseek-v4.1-flash` 回 400
+  区域限制；`claude-sonnet-5.5` / `claude-haiku-5.5` / `gpt-6.1-terra` / `gpt-6-sol` 回
+  `503 No available channel ... under group default`，`gpt-6-astra` 回「价格尚未配置」。
+
+### macOS 一次性导入（本仓库独立复核过路径逻辑，未在 Mac 上跑）
+
+- `defaultCroliAuthFiles(env, platform)`：darwin 上补
+  `~/Library/Application Support/Croli/auth.json`（Electron userData），排在 `~/.config/croli/auth.json`
+  之前。`platform` 默认 `process.platform`，便于测试。这是 issue #3 的直接原因。
+- **只修了「找不到路径」这一半。** macOS 上设备签名仍然不可用：`readCredentialFromWindows()`
+  在非 win32 直接返回 `null`，`deviceSignHeaders()` 于是抛 `croli_device_credential_missing`。
+  也就是说 Mac 用户现在能导入、能列出静态表，但网关请求仍会被上游按旧客户端拒。
+  这条没有在 #3 里被当成已修，见 issue #3 的回复。
+
+### 合入时本仓库改了什么
+
+- 作者分支的基线早于设备签名（0.1.11）。他的 `fetchLiveModels` 用例没传 `deviceIdentity`，
+  合到主线会因为本机取不到凭据而抛 `croli_device_credential_missing`（本机确实没有该凭据）。
+  按主线既有写法补上 `deviceIdentity: TEST_IDENTITY`。
+- relay 用例的 `matchedModels` 期望值 7 → 8：静态表多了一条 `gemini-4-argon`，
+  而那份资源清单里 9 条静态表命中 8 条（`gpt-6-luna` 不在清单里）。
+- 版本号不采用作者的 `0.1.8`：本仓库 0.1.8–0.1.10 是二改维护版的口径，已在 0.1.11 一并吸收；
+  本次按自己的序列发 `0.1.17`。
+
+### 未验
+
+- **没有拿到 `gemini-4-argon` 的真实网关响应**：本机账号被上游封了
+  （`403 User has been banned`），也没有设备凭据。所以「文本 200 / 图片 502」是作者的实测记录，
+  不是本仓库当场复验的结论。
+- macOS 上的路径改动只有单测覆盖，没在真机 Mac 上跑过导入。
+
 ## 0.1.16 — 2026-12-06
 
 **账户会话 401 的提示按成因分三路给（#5 的后续）**
