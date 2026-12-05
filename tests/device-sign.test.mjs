@@ -6,7 +6,13 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { deviceIdOf, deviceSignHeaders, loadDeviceIdentity, resetDeviceIdentityCache } from "../src/device-sign.mjs"
+import {
+  deviceIdOf,
+  deviceSignHeaders,
+  loadDeviceIdentity,
+  resetDeviceIdentityCache,
+} from "../src/device-sign.mjs"
+import { isLoginBroken } from "../src/http.mjs"
 
 const sha256hex = (data) => createHash("sha256").update(data).digest("hex")
 
@@ -134,3 +140,84 @@ test("非 Windows 平台不尝试读凭据，返回 null 而不是抛错", () =>
   })
   assert.equal(identity, null)
 })
+
+// ── 凭据存在但不是合法 PKCS#8（损坏 / 被截断 / 别的程序占了同名凭据）──────
+//
+// 修前：`createPrivateKey` 的 OpenSSL 异常直接冒到用户面前，工具输出第一行是
+// `ERR_OSSL_ASN1_NOT_ENOUGH_DATA`（或 `ERR_OSSL_ASN1_TOO_LONG`），用户无从下手。
+// 修后：单独一类 `device_key_corrupt`，message 指导动作，原始 OpenSSL 码退到 `cause`。
+
+/** 一段能被 `readCredentialFromWindows` 接受、但解不成 PKCS#8 的 base64。 */
+const CORRUPT_PKCS8 = "MIGHAgEAMBMG"
+
+function loadWithCredential(value) {
+  resetDeviceIdentityCache()
+  return loadDeviceIdentity({
+    exec: () => value,
+    platform: "win32",
+    env: { ...process.env, CROLI_DEVICE_KEY_DISABLE: "0" },
+  })
+}
+
+test("凭据存在但不是合法 PKCS#8 时，报可读文案而不是 OpenSSL 原始码", () => {
+  assert.throws(
+    () => loadWithCredential(CORRUPT_PKCS8),
+    (error) => {
+      // 用户可见的第一行不能是 OpenSSL 码。
+      assert.doesNotMatch(error.message, /ERR_OSSL_ASN1_NOT_ENOUGH_DATA/)
+      assert.doesNotMatch(error.message, /ERR_OSSL_ASN1_TOO_LONG/)
+      assert.doesNotMatch(error.message, /asn1 encoding routines/)
+      // 稳定的 code，供上层按词分支；不能和「没有凭据」混成同一类。
+      assert.equal(error.code, "device_key_corrupt")
+      // 指导动作：说清去哪儿重来、以及「不是账号失效」。
+      assert.match(error.message, /设备凭据/)
+      assert.match(error.message, /无法解析|损坏/)
+      assert.match(error.message, /Croli/)
+      // 排查用的原始错误必须还在，只是不占第一行。
+      assert.ok(error.cause, "原始 OpenSSL 错误要保留在 cause 里")
+      assert.match(String(error.cause?.code ?? error.cause?.message), /ERR_OSSL_/)
+      return true
+    },
+  )
+})
+
+test("损坏的凭据不能被缓存成「已读取」，也不能在多次调用间泄漏成别的状态", () => {
+  // 第一次：损坏 -> 抛 device_key_corrupt
+  assert.throws(() => loadWithCredential(CORRUPT_PKCS8), (error) => error.code === "device_key_corrupt")
+  // 凭据修好之后（用户重开客户端重新注册）下一次调用必须能正常读，说明坏结果没被 memo 住。
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64")
+  const identity = loadWithCredential(pkcs8)
+  assert.equal(identity.deviceId, deviceIdOf(identity.publicKey))
+  resetDeviceIdentityCache()
+})
+
+test("损坏凭据与「没有凭据」是两类错误，上层能分开处理", () => {
+  // 「没有凭据」走可读的 croli_device_credential_missing（400，去装/登录客户端）；
+  // 「有但坏了」必须是另一个 code，否则上层没法给出不同的下一步指导。
+  const missing = (() => {
+    try {
+      deviceSignHeaders({ sk: "csk_test", method: "GET", url: "https://ds.croli.net/v1/models", identity: null })
+    } catch (error) {
+      return error
+    }
+  })()
+  const corrupt = (() => {
+    try {
+      loadWithCredential(CORRUPT_PKCS8)
+    } catch (error) {
+      return error
+    } finally {
+      resetDeviceIdentityCache()
+    }
+  })()
+
+  assert.equal(missing.code, "croli_device_credential_missing")
+  assert.equal(corrupt.code, "device_key_corrupt")
+  assert.notEqual(corrupt.code, missing.code)
+  // 两条文案都指向「本机客户端」，都不该被读成登录失效。
+  assert.equal(isLoginBroken(400, missing.message), false)
+  assert.equal(isLoginBroken(400, corrupt.message), false)
+})
+
+
