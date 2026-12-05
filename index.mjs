@@ -452,6 +452,16 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
               : "账户会话已被上游拒绝。如需恢复积分与邀请统计，对这个账号重新做一次导入即可"
         }
         if (windows.length > 0) {
+          // 徽章只能写一句话，而「换回账号再导入」和「直接重新导入」是两个不同动作 ——
+          // 只给徽章等于把这个动作吞掉（#13 的截图就是这一支：积分 401，但邀请窗口有缓存值，
+          // 于是 windows 非空、走徽章出口，三路提示一句都到不了用户眼前）。
+          // `error` 会**替代** windows 显示，所以不能拿它挂提示；改用一条 text-only 窗口，
+          // 既保住邀请窗口，又让用户看得到该做什么。
+          // 代价：text-only 没有 used，路由不计入 —— 但这条路原本就只剩 aside 窗口，
+          // 本来就不参与路由，所以列进来不改变任何路由结果。
+          if (rejected && rejectionHint) {
+            windows.push(usageWindow({ name: "账户会话", textOnly: true, display: rejectionHint }))
+          }
           return { plan: rejected ? "Croli · 账户会话待续" : "Croli · 积分暂不可用", windows }
         }
         return {

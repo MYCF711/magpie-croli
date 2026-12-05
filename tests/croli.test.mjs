@@ -467,6 +467,52 @@ test("会话被吊销导致的 401：提示重新导入，不必换号", async (
   }
 })
 
+// ── #13 截图的真实形态：积分 401，但邀请窗口有缓存值 → windows 非空 → 徽章出口 ──
+//
+// 这一支最容易被漏：三路提示原本只在 windows 为空时挂到 error 上，
+// 而 `error` 会**替代** windows 显示，所以有邀请窗口时它不能拿来做载体。
+// 结果是徽章只有「账户会话待续」、下一步动作一句都到不了用户眼前。
+test("有邀请窗口时仍然能看到「该做什么」：换成 text-only 窗口，不吞提示", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "croli-badge-hint-"))
+  const authFile = join(dir, "auth.json")
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    // 本机客户端已换到 user_other → owned === false → 提示是「先换回账号再导入」
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_other" }) }))
+    process.env.CROLI_AUTH_FILE = authFile
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url === CREDITS_BALANCE) return json({ code: "unauthenticated", message: "unauthenticated" }, 401)
+      if (String(url).includes("/v1/invite/code")) return json({ inviteCode: "INV123", inviterRewardCredits: 1000, inviteeRewardCredits: 1000 })
+      if (String(url).includes("/v1/invite/list")) return json({ completedCount: 1, totalRewardCredits: 1000 })
+      throw new Error(`unexpected ${url}`)
+    })
+    const plugin = await CroliAuthPlugin({}, { inviteCacheDir: dir, magpie: { option: () => true } })
+    const usage = await plugin.auth.usage(async () => rejectedAuth())
+
+    assert.equal(usage.plan, "Croli · 账户会话待续")
+    // error 会替代 windows 显示，所以它有邀请窗口时必须是 undefined
+    assert.equal(usage.error, undefined)
+    // 邀请窗口还在
+    const invite = usage.windows.find((w) => String(w.name).startsWith("邀请链接"))
+    assert.ok(invite, "邀请窗口不能被吞掉")
+    assert.match(invite.display, /invite\/\?code=INV123/)
+    // 提示也在，且是完整那句（不是被截断的徽章文字）
+    const hint = usage.windows.find((w) => w.name === "账户会话")
+    assert.ok(hint, "三路提示必须有一条窗口承载，否则用户看不到下一步")
+    assert.equal(hint.textOnly, undefined)
+    assert.match(hint.display, /另一个账号/)
+    assert.match(hint.display, /先在客户端登录回这个账号/)
+    // text-only 窗口不能带 used/amount/limit，否则会被当成占比进入路由
+    assert.equal(hint.used, undefined)
+    assert.equal(hint.amount, undefined)
+    assert.equal(hint.limit, undefined)
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test("macOS 上默认登录态路径包含 ~/Library/Application Support/Croli/auth.json，且排在 ~/.config 之前", () => {
   const files = defaultCroliAuthFiles({}, "darwin")
   const mac = join(homedir(), "Library", "Application Support", "Croli", "auth.json")
