@@ -78,6 +78,8 @@ test("真登录失效的 403 原样放行，不被当成客户端门槛", async 
 const CLIENT_GATE_TEXTS = [
   '{"error":{"code":"access_denied","message":"请将 Croli 升级到最新版本（0.0.18 及以上）后使用免费模型，下载地址：https://croli.net/download/ 。Please update Croli to the latest version (0.0.18 or later) to use free models"}}',
   '{"error":{"code":"access_denied","message":"当前设备无法使用 Croli 免费模型"}}',
+  // #6 用户报的原文，逐字照抄（无空格、括号写法与上面那条不同）
+  '{"error":{"code":"access_denied","message":"请将croli升级到最新版本后使用（0.0.18及以上）"}}',
 ]
 
 for (const text of CLIENT_GATE_TEXTS) {
@@ -97,7 +99,8 @@ for (const text of CLIENT_GATE_TEXTS) {
     assert.equal(body.error.type, "croli_device_gate")
     assert.equal(body.error.vendorCode, "access_denied")
     assert.equal(body.error.message, CLIENT_GATE_MESSAGE)
-    assert.ok(body.error.upstream.includes("Croli"))
+    // 上游的写法不统一：有 "Croli" 也有小写 "croli"（#6 的原文就是小写），按大小写不敏感断言
+    assert.match(body.error.upstream, /croli/i)
 
     assert.equal(original.bodyUsed, false)
     assert.equal(await original.text(), text)
@@ -264,4 +267,15 @@ test("分类谓词识别通用错误文案，并区分超时、暂不可用与�
   assert.equal(isModelUnserved("model_not_found"), true)
   assert.equal(isModelUnserved("无权访问该模型"), true)
   assert.equal(isMoneyRefusal("invalid schema"), false)
+})
+
+// #6：上游原文说的是「升级到 0.0.18 及以上」，旧文案只提「没有设备凭据」，
+// 用户对不上号。三种原因与各自的动作都必须在文案里。
+test("客户端门槛文案覆盖三种原因，并明确不用重新登录 magpie", () => {
+  assert.match(CLIENT_GATE_MESSAGE, /没装|没登录/, "要提到未安装/未登录客户端")
+  assert.match(CLIENT_GATE_MESSAGE, /版本过旧|升级/, "要提到客户端版本过旧与升级（#6 的原文就是这个原因）")
+  assert.match(CLIENT_GATE_MESSAGE, /0\.0\.18/, "要写出上游要求的版本号")
+  assert.match(CLIENT_GATE_MESSAGE, /移除/, "要提到设备被移除")
+  assert.match(CLIENT_GATE_MESSAGE, /不是网关 Key 失效/, "要说清不是 Key 失效")
+  assert.match(CLIENT_GATE_MESSAGE, /不用重新登录 magpie/, "要明确不要重登 magpie")
 })

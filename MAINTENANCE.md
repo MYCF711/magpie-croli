@@ -9,7 +9,7 @@
 | 插件 | `magpie-croli` |
 | 显示名 | `Croli 免费模型 Croli Free Models` |
 | provider | `croli` |
-| 当前版本 | `0.1.14`（GitHub 源码与 Release，未发 npm） |
+| 当前版本 | `0.1.15`（GitHub 源码与 Release，未发 npm） |
 | 上游脚手架 | `MYCF711/magpie-plugin-scaffold` v0.3.14 / `d4c7a5014f64f3582b92a9a3e543949b57c6e96c` |
 | 定位 | 静态表 8 条按上游目录实时过滤，本机设备签名直通，零客户端提示词注入 |
 
@@ -17,14 +17,14 @@
 
 ```text
 分支        main（GitHub MYCF711/magpie-croli）
-版本        0.1.14（浏览器 OAuth 登录 + 多账号隔离 + 账户会话自愈）
+版本        0.1.15（客户端门槛文案覆盖版本过旧）
 发布状态    GitHub 源码与 Release；无 npm
 ```
 
 | 资产 | 数量 |
 |---|---:|
 | `src/` 模块 | 34 个 |
-| `tests/` | 36 个 / 462 条 |
+| `tests/` | 36 个 / 464 条 |
 | 对外模型 | 静态表 8 个，按上游目录过滤后展示 |
 | 图片实测 | 4 / 4 通过 |
 | 独立流式实测 | 4 / 4 通过 |
@@ -32,7 +32,7 @@
 已验证：
 
 - `node scripts/check.mjs`：45 通过 / 0 警告 / 0 失败；
-- `node --test`：462 通过 / 0 失败；`npm run test:ci`（无本机设备凭据）同样 462 通过；
+- `node --test`：464 通过 / 0 失败；`npm run test:ci`（无本机设备凭据）同样 464 通过；
 - `node scripts/check-ua.mjs .` 与 `check-error-codes.mjs`：0 失败；`check-docs` 4 通过；
 - `node scripts/privacy-scan.mjs`：PASS；
 - `npm pack --dry-run`：119 个文件，含 README、CHANGELOG、docs、测试与 Croli 适配层；
