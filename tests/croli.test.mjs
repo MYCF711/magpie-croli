@@ -397,3 +397,69 @@ test("新 UID 没有历史记录时仍给空 accountId，交由宿主回退供�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+// ── #5：401 的两种成因给不同下一步 ──────────────────────────────────
+//
+// 账户 JWT 被拒有两种原因，用户的动作不一样：本机客户端换号了 → 先换回去；
+// 会话被吊销 → 直接重新导入。原来两种情况同一句话，照着做有一半白跑。
+// 邀请接口也 401：windows 为空时才走 error 出口（HOOKS：error 是「替代 windows 显示」）
+const rejectedCredits = (t) => t.mock.method(globalThis, "fetch", async (url) => {
+  if (url === CREDITS_BALANCE) return json({ code: "unauthenticated", message: "unauthenticated" }, 401)
+  if (String(url).includes("/v1/invite") || String(url).includes("/invite/")) {
+    return json({ code: "unauthenticated", message: "unauthenticated" }, 401)
+  }
+  throw new Error(`unexpected ${url}`)
+})
+
+const rejectedAuth = () => ({
+  type: "oauth",
+  access: "csk_rejected",
+  metadata: { userId: "user_rejected", croliAccessToken: fakeJwt({ sub: "user_rejected" }), croliExpiresAt: "2099-01-01T00:00:00Z" },
+})
+
+test("本机客户端换号导致的 401：提示先换回账号再导入", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "croli-401-switched-"))
+  const authFile = join(dir, "auth.json")
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    // 桌面登录文件属于 user_other —— 也就是说客户端已经换号了
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_other" }) }))
+    process.env.CROLI_AUTH_FILE = authFile
+    rejectedCredits(t)
+    const plugin = await CroliAuthPlugin({}, { inviteCacheDir: dir, magpie: { option: () => true } })
+    const usage = await plugin.auth.usage(async () => rejectedAuth())
+    // 邀请也 401 → 没有 windows，走 error 出口（plan 此时就是供应商名）
+    assert.equal(usage.plan, "Croli")
+    assert.equal(usage.windows.length, 0)
+    assert.match(usage.error, /另一个账号/)
+    assert.match(usage.error, /先在客户端登录回这个账号/)
+    assert.match(usage.error, /模型调用不受影响/)
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("会话被吊销导致的 401：提示重新导入，不必换号", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "croli-401-revoked-"))
+  const authFile = join(dir, "auth.json")
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    // 桌面登录文件仍是这个账号本身 → 是会话被吊销，不是换号
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_rejected" }) }))
+    process.env.CROLI_AUTH_FILE = authFile
+    rejectedCredits(t)
+    const plugin = await CroliAuthPlugin({}, { inviteCacheDir: dir, magpie: { option: () => true } })
+    const usage = await plugin.auth.usage(async () => rejectedAuth())
+    assert.equal(usage.plan, "Croli")
+    assert.equal(usage.windows.length, 0)
+    assert.match(usage.error, /吊销/)
+    assert.doesNotMatch(usage.error, /另一个账号/)
+    assert.match(usage.error, /模型调用不受影响/)
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
