@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { CroliAuthPlugin } from "../index.mjs"
 import { createHash, generateKeyPairSync } from "node:crypto"
 import { OFFICIAL_UA, CODES } from "../src/http.mjs"
+import { loadDeviceIdentity, resetDeviceIdentityCache as resetDeviceSignCache } from "../src/device-sign.mjs"
 
 // 测试用的固定设备身份：CI 是 Linux，读不到 Windows 凭据，必须注入。
 const TEST_IDENTITY = (() => {
@@ -240,6 +241,66 @@ test("provider.models 仅把网关 401 标成 Key 失效", async (t) => {
   const plugin = await CroliAuthPlugin({}, { deviceIdentity: TEST_IDENTITY })
   t.mock.method(globalThis, "fetch", async () => json({ error: { message: "unauthorized" } }, 401))
   await assert.rejects(() => plugin.provider.models({}, { auth }), (error) => error.signIn === "expired")
+})
+
+// 损坏的设备凭据（凭据管理器里有 secret:free-device-key.croli，但解不成 PKCS#8）
+// 必须落在「模型级错误」这一侧：不标账号、不发请求。文案可读，code 可分支。
+test("设备凭据损坏时返回可读的模型级错误，不把账号标成登录失效", async () => {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const corrupt = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64").slice(0, 16)
+  resetDeviceSignCache()
+  let corruptError
+  try {
+    loadDeviceIdentity({ exec: () => corrupt, platform: "win32", env: { ...process.env, CROLI_DEVICE_KEY_DISABLE: "0" } })
+  } catch (error) {
+    corruptError = error
+  } finally {
+    resetDeviceSignCache()
+  }
+  assert.equal(corruptError?.code, "device_key_corrupt")
+  assert.doesNotMatch(corruptError.message, /ERR_OSSL_/)
+
+  // 真实路径里这个异常由 deviceSignHeaders 抛出；forwardRequest 的 catch 把它转成
+  // 400 invalid_request，且不带 x-magpie-sign-in —— 这就是「不误标账号失效」的机制。
+  // 这里用一个在签名时抛同一个错误的 identity 复现那一刻。
+  let sent = false
+  const response = await forwardRequest(`${BASE}/chat/completions`, { body: "{}" }, auth, {
+    deviceIdentity: { get key() { throw corruptError } },
+    fetchImpl: async () => { sent = true; return json({}) },
+  })
+  assert.equal(sent, false, "凭据坏掉时不能把请求发出去")
+  assert.equal(response.status, 400)
+  assert.equal(response.headers.get("x-magpie-sign-in"), null)
+  const body = await response.json()
+  assert.equal(body.error.code, CODES.invalidRequest)
+  assert.doesNotMatch(body.error.message, /ERR_OSSL_/)
+  assert.match(body.error.message, /设备凭据|损坏|无法解析/)
+})
+
+// 同一条损坏凭据在「拉模型目录」这一侧：目录失败回退静态表，账号照常可用。
+// 这条是「上层兜底」的锁 —— 改错误文案时不许把兜底改成抛错或标失效。
+test("设备凭据损坏时模型目录回退静态表，不抛错也不标账号", async (t) => {
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+  const corrupt = privateKey.export({ format: "der", type: "pkcs8" }).toString("base64").slice(0, 16)
+  resetDeviceSignCache()
+  let corruptError
+  try {
+    loadDeviceIdentity({ exec: () => corrupt, platform: "win32", env: { ...process.env, CROLI_DEVICE_KEY_DISABLE: "0" } })
+  } catch (error) {
+    corruptError = error
+  } finally {
+    resetDeviceSignCache()
+  }
+  assert.equal(corruptError?.code, "device_key_corrupt")
+
+  let sent = false
+  t.mock.method(globalThis, "fetch", async () => { sent = true; return json({ data: [] }) })
+  const plugin = await CroliAuthPlugin({}, { deviceIdentity: { get key() { throw corruptError } } })
+  const models = await plugin.provider.models({}, { auth })
+  assert.equal(sent, false, "签名失败时不能把目录请求发出去")
+  // 回退静态表：八个模型照常列出，账号没有被标成失效。
+  assert.ok(Object.keys(models).length > 0)
+  assert.equal(models[MODEL_SPECS[0].id].id, MODEL_SPECS[0].id)
 })
 
 test("积分读取失败时仍保留邀请窗口，不改写到 user 字段", async (t) => {

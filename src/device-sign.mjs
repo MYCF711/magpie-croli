@@ -110,6 +110,25 @@ function identityFromPkcs8(b64) {
   return { key, publicKey, pkcs8: b64, deviceId: deviceIdOf(publicKey) }
 }
 
+/** 损坏凭据的用户可见文案：说清「是什么 / 不是账号失效 / 做什么」。 */
+const CORRUPT_CREDENTIAL_MESSAGE =
+  "本机设备凭据无法解析，可能已损坏（凭据管理器里的 secret:free-device-key.croli 不是可用的 PKCS#8 ECDSA 设备私钥）。" +
+  "请重新打开 Croli 客户端并登录一次以重新注册设备，然后重试。" +
+  "这不是账号或网关 Key 失效，不要重新导入账号。"
+
+/**
+ * 把「凭据存在但解不成 PKCS#8」包成可读错误，原始 OpenSSL 异常放 `cause`。
+ *
+ * 只做包装，不吞不改：`cause` 保留 `ERR_OSSL_*` 码供排查，但用户可见的
+ * `message` 第一行是中文说明 —— 用户看到 `ERR_OSSL_ASN1_NOT_ENOUGH_DATA`
+ * 完全不知道下一步做什么，而这恰恰是「重开客户端」就能解决的事。
+ */
+function corruptCredentialError(cause) {
+  const error = new Error(CORRUPT_CREDENTIAL_MESSAGE, { cause: cause instanceof Error ? cause : undefined })
+  error.code = "device_key_corrupt"
+  return error
+}
+
 let memo = null
 
 /**
@@ -124,7 +143,18 @@ export function loadDeviceIdentity({ exec, env = process.env, platform = process
   if (!refresh && memo) return memo
   const b64 = readCredentialFromWindows({ exec, env, platform })
   if (!b64) return null
-  const identity = identityFromPkcs8(b64)
+  let identity
+  try {
+    identity = identityFromPkcs8(b64)
+  } catch (error) {
+    // 凭据管理器里有这一条，但内容不是合法 PKCS#8（截断 / 被别的程序覆盖 / 客户端写坏）。
+    // 归成独立一类，不冒 OpenSSL 原始码，也不和「没有凭据」混成一个 code ——
+    // 两者的下一步动作不同：这条是「重开客户端重新注册」，那条是「先装并登录客户端」。
+    //
+    // 不写 memo、不落盘：用户修好凭据之后下一次调用必须能重新读到，
+    // 坏结果一次就被记住的话，只能重启宿主才能恢复。
+    throw corruptCredentialError(error)
+  }
   memo = identity
   return identity
 }
