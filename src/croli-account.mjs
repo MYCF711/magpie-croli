@@ -160,6 +160,66 @@ function importedRecord(imported, auth, now) {
   }
 }
 
+/**
+ * 本机桌面登录文件现在是不是**这个账号**的。
+ *
+ * 为什么需要：Croli 官方客户端的 `auth.json` 全机只有一份。登录第二个账号后，
+ * 这份文件属于新账号，第一个账号在它身上做什么都不安全 ——
+ * 读它会读到别人的 token，写它会改掉别人的登录态。
+ *
+ * 一次性 `refresh_token` 用完就换新的：只有能确认「写回这份文件是写自己的」
+ * 时才允许花掉它，否则新 token 无处安放，下次必然 `invalid_grant`。
+ * 这是「多账号里只坏一个」与「多账号全坏」的分界。
+ */
+export async function desktopSessionOwnedBy(auth, { env = process.env } = {}) {
+  try {
+    const expected = expectedUid(auth)
+    if (!expected) return false
+    const desktop = await readDesktopAuth(env)
+    return jwtSub(desktop.access_token) === expected
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 账号接口（`/credits/*`）明确回 401 时，判断这是不是「会话被上游吊销」。
+ *
+ * 与「网关 Key 失效」分开：网关 Key 失效是 401 但走的是 `ds.croli.net/v1`，
+ * 而这里只认账户 JWT 那一侧。Croli 的账户接口在 JWT 的 `exp` 还没到时也会回
+ * 401 `unauthenticated`（同一设备上登录了另一个账号、服务端吊销了旧会话，
+ * 或者轮换后旧 JWT 被作废），此时**模型调用照常可用** —— 不标账号失效。
+ */
+export function isAccountSessionRejected(error) {
+  if (!error || Number(error.status) !== 401) return false
+  const vendor = String(error?.vendorCode ?? error?.code ?? "").toLowerCase()
+  return vendor === "unauthenticated" || vendor === CODES.sessionExpired || vendor === CODES.signInRequired
+}
+
+/**
+ * 这个 uid 在 magpie 里已有账号时，复用它的显示名。
+ *
+ * 为什么需要：宿主按「`accountId` 相同且 `uid` 相同」合并两次登录（HOOKS 八的 `settle`）。
+ * 一次性导入返回空 `accountId`，而原记录有名字 —— 两条判据都对不上，
+ * 结果是**同一个 UID 变成两个账号**（#5）。登录时把原名读回来，
+ * 两者一致，宿主才会替换旧槽位而不是再加一条。
+ *
+ * 只读宿主目录（`plugin-auth.json`），不写、不返回 token；读不到就是空串。
+ */
+export function resolveExistingAccountLabel(uid, { configDir = join(homedir(), ".config", "magpie") } = {}) {
+  const wanted = secret(uid)
+  if (!wanted) return ""
+  const document = readJson(join(configDir, "plugin-auth.json"), {})
+  if (!document || typeof document !== "object" || Array.isArray(document)) return ""
+  for (const entry of Object.values(document)) {
+    if (!entry || typeof entry !== "object") continue
+    if (String(entry?.metadata?.userId ?? "").trim() !== wanted) continue
+    const label = String(entry.accountId ?? "").trim()
+    if (label) return label
+  }
+  return ""
+}
+
 /** 由 magpie auth.refresh 调用；只有 invalid_grant 才标登录失效，网络错误保留账号。 */
 export async function refreshAccount(auth, { fetchImpl = fetch, env = process.env, now = Date.now } = {}) {
   if (!auth || auth.type === "api") return undefined
@@ -195,11 +255,15 @@ export async function refreshAccount(auth, { fetchImpl = fetch, env = process.en
   let token = secret(auth.refresh)
   if (!token && desktopAllowed) token = secret(desktop.refresh_token)
   if (!token) {
-    // 先在本地验证账号，再允许 importDesktopKey 进入 relay，避免任何 A/B 交换请求。
-    assertUidMatch(auth, desktopSub, "桌面登录账号")
-    const imported = await importDesktopKey({ fetchImpl, env })
-    assertUidMatch(auth, imported.uid, "桌面登录账号")
-    return importedRecord(imported, auth, now)
+    // 本机登录文件属于别的账号（或根本不存在）：这个账号没有任何可用的续期材料。
+    //
+    // 这里**不抛 409**。原来的写法在「多个账号 + 官方客户端已切到另一个号」时，
+    // 会让没有 refresh token 的那个账号每次续期都抛错 —— 而模型调用走的是它自己的
+    // 网关 Key，仍然有效。宿主对不带 `signIn` 的失败会每 30 秒重试一次，
+    // 于是老账号被反复判失败，卡片上表现为「积分暂不可用」（#13 / #5）。
+    // 返回 undefined 的语义是「保持原样、不续期」（HOOKS 五），
+    // 跨账号合并的安全性不变：这里仍然一个字节都不读也不写别人的凭证。
+    return undefined
   }
 
   async function exchange(refreshToken) {
@@ -278,6 +342,35 @@ export async function fetchOpsHome(auth, { fetchImpl = fetch } = {}) {
   const jwt = accountJwt(auth)
   if (!jwt) throw fail("纯 API Key 没有账户任务凭证；请重新一次性导入", 401, CODES.signInRequired)
   return requestJson(OPS_HOME_URL, { key: jwt, fetchImpl })
+}
+
+/**
+ * 账户接口认证失败时，按账号 single-flight 续期一次，然后**只重试一次**。
+ *
+ * 为什么要这一层：Croli 的账户 JWT 在 `exp` 还没到时也会被上游判 401
+ * `unauthenticated`（同一设备登录了另一个账号、服务端吊销了旧会话、或轮换后
+ * 旧 JWT 被作废）。原来这种情形只能靠用户自己重新导入（#5 的手工恢复路径），
+ * 而凭证更新之后签到、积分、邀请统计本来就能自己恢复。
+ *
+ * 三条边界，缺一条都会出事：
+ *  - **单次**：只重试一次。续期后仍 401 就是真失效，继续重试只会把账号打成失败；
+ *  - **single-flight**：走调用方给的 `renew`（宿主 `auth.refresh` 用的同一把闸），
+ *    一次性 `refresh_token` 不会被两次续期花掉；
+ *  - **不误标**：网络错误、5xx、其它形状的 401 一律原样抛出，不当成登录失效。
+ *
+ * @returns {Promise<{ value: unknown, auth: object }>} 成功时的值与可能更新过的 auth
+ */
+export async function withAccountSessionRecovery(auth, operation, { renew, now = Date.now, fetchImpl = fetch, env = process.env } = {}) {
+  try {
+    return { value: await operation(auth), auth }
+  } catch (error) {
+    if (!isAccountSessionRejected(error) || typeof renew !== "function") throw error
+    // 过期时间仍在前方 ⇒ 续期钩子本次不会触发，得由这里显式续一次。
+    const renewed = await renew(auth)
+    if (!renewed || typeof renewed !== "object") throw error
+    const next = { ...auth, ...renewed, metadata: { ...(auth?.metadata ?? {}), ...(renewed.metadata ?? {}) } }
+    return { value: await operation(next), auth: next }
+  }
 }
 
 export function findTask(home, key) {

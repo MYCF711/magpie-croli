@@ -324,3 +324,54 @@ test("积分读取失败时仍保留邀请窗口，不改写到 user 字段", as
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+// ── #5：同一 UID 重新导入不能变成两个账号 ────────────────────────────
+//
+// 宿主按「accountId 相同且 uid 相同」替换旧记录（HOOKS 八的 settle）。
+// 一次性导入原来硬写 accountId:""，而原记录有名字 —— 两条判据都对不上，
+// 同一个人于是多出一条 croli#xxxxxx。修法是把已有显示名读回来。
+test("同 UID 重新导入时复用已有显示名，宿主才能替换而不是新增", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-croli-dedupe-"))
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    const authFile = join(dir, "auth.json")
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_dedupe", exp: 2_000_000_000 }), refresh_token: "r", expires_at: 2_000_000_000 }))
+    // 宿主目录里这个 UID 已经有一条带名字的记录
+    await writeFile(join(dir, "plugin-auth.json"), JSON.stringify({
+      croli: { type: "oauth", access: "csk_old", accountId: "linziyi", metadata: { userId: "user_dedupe" } },
+    }))
+    process.env.CROLI_AUTH_FILE = authFile
+    t.mock.method(globalThis, "fetch", async () => json({ resources: [{ url: BASE, sk: "csk_new", models: MODEL_SPECS.map((spec) => spec.id) }] }))
+    const plugin = await CroliAuthPlugin({}, { magpieConfigDir: dir })
+    const result = await (await plugin.auth.methods[0].authorize()).callback()
+    assert.equal(result.type, "success")
+    assert.equal(result.uid, "user_dedupe")
+    assert.equal(result.accountId, "linziyi", "显示名必须复用，否则宿主会新增一条重复账号")
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("新 UID 没有历史记录时仍给空 accountId，交由宿主回退供应商名", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-croli-dedupe-new-"))
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    const authFile = join(dir, "auth.json")
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_brand_new", exp: 2_000_000_000 }), expires_at: 2_000_000_000 }))
+    await writeFile(join(dir, "plugin-auth.json"), JSON.stringify({
+      croli: { type: "oauth", access: "csk_old", accountId: "someone-else", metadata: { userId: "user_other" } },
+    }))
+    process.env.CROLI_AUTH_FILE = authFile
+    t.mock.method(globalThis, "fetch", async () => json({ resources: [{ url: BASE, sk: "csk_new2", models: MODEL_SPECS.map((spec) => spec.id) }] }))
+    const plugin = await CroliAuthPlugin({}, { magpieConfigDir: dir })
+    const result = await (await plugin.auth.methods[0].authorize()).callback()
+    assert.equal(result.accountId, "", "不编造，也不借用别人的名字")
+    assert.equal(result.uid, "user_brand_new")
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})

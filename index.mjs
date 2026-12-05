@@ -17,6 +17,9 @@ import {
   readCroliInviteAccounts,
   readCroliInviteSelection,
   writeCroliInviteSelection,
+  resolveExistingAccountLabel,
+  isAccountSessionRejected,
+  withAccountSessionRecovery,
 } from "./src/croli-account.mjs"
 import { readPreferredUid } from "./src/preferred.mjs"
 import {
@@ -149,7 +152,11 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
         access: imported.key,
         refresh: imported.refreshToken,
         expires: imported.expiresAt,
-        accountId: "",
+        // 同一个 UID 重新导入时要复用已有显示名。
+        // 宿主按「accountId 相同且 uid 相同」替换旧账号（HOOKS 八的 settle）；
+        // 这里硬写空串会让两条判据都对不上，于是同一个人变成两个账号（#5）。
+        // 读不到名字就仍然给空串，由宿主回退到供应商名 —— 不编造。
+        accountId: resolveExistingAccountLabel(imported.uid, { configDir: configDir() }),
         uid: imported.uid,
         metadata: imported.metadata,
       }
@@ -303,8 +310,16 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
           return { error: "API Key 模式不读取客户端额度与邀请；模型调用不受影响", windows: [] }
         }
         const usageKey = uidOf(auth)
+        // 账户接口认证失败时先按账号续期一次再重试一次（#5）。这是「同账号自愈」，
+        // 不改变任何跨账号边界：续期走的是宿主 auth.refresh 用的同一把闸，
+        // 并且仍然按 uid 校验，绝不把别人的凭证合并进来。
+        const renewAccount = async (current) => {
+          const renewed = await refreshLock.run(`${PROVIDER}\n${current.refresh || uidOf(current)}`, () => refreshAccount(current))
+          if (renewed) usageCache.clear(String(uidOf(current)))
+          return renewed
+        }
         const [creditResult, inviteResult] = await Promise.allSettled([
-          usageCache.readSWR(String(usageKey), () => fetchCredits(auth), { timeoutMs: 10_000 }),
+          usageCache.readSWR(String(usageKey), () => withAccountSessionRecovery(auth, (current) => fetchCredits(current), { renew: renewAccount }).then((r) => r.value), { timeoutMs: 10_000 }),
           option("invite_preferred", true) ? ensureInvite(auth, { cacheDir: _options.inviteCacheDir }) : Promise.resolve(null),
         ])
         const windows = []
@@ -338,13 +353,21 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
         }
         const errors = [creditResult.reason?.message ?? creditResult.reason]
         if (inviteResult.status === "rejected") errors.push(inviteResult.reason?.message ?? inviteResult.reason)
+        // 账户 JWT 还没到期也可能被上游判 unauthenticated（同一设备登录了另一个账号、
+        // 服务端吊销了旧会话、或轮换后旧 JWT 被作废）。原样输出 "unauthenticated"
+        // 用户既看不出发生了什么，也看不出该做什么；而模型调用走的是它自己的网关 Key，
+        // 这里必须说清「聊天不受影响 + 怎么恢复」（#5）。
+        const rejected = creditResult.status === "rejected" && isAccountSessionRejected(creditResult.reason)
+        const rejectionHint = "账户会话已被上游拒绝（常见原因：本机客户端登录了另一个 Croli 账号、旧会话被吊销）。"
+          + "模型调用与网关 Key 不受影响；如需恢复积分与邀请统计，对这个账号重新做一次导入即可"
+        if (rejected) errors.length = 0
         if (windows.length > 0) {
-          return { plan: "Croli · 积分暂不可用", windows }
+          return { plan: rejected ? "Croli · 账户会话待续" : "Croli · 积分暂不可用", windows }
         }
         return {
           plan: "Croli",
           windows: [],
-          error: `${errors.filter(Boolean).join(" · ")}；模型调用不受影响`,
+          error: `${rejected ? rejectionHint : errors.filter(Boolean).join(" · ")}；模型调用不受影响`,
         }
       },
 
