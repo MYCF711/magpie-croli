@@ -1,6 +1,6 @@
 # Croli 免费模型 Croli Free Models for magpie
 
-> 采用 MIT License，详见 [NOTICE.md](./NOTICE.md)。0.1.13 修了两个账号并存时互相拖累、同一 UID 重新导入变成重复账号；0.1.12 修了设备凭据损坏时的错误文案；0.1.11 吸收了
+> 采用 MIT License，详见 [NOTICE.md](./NOTICE.md)。0.1.14 吸收 PR #9 的浏览器 OAuth 登录；0.1.13 修了两个账号并存时互相拖累、同一 UID 重新导入变成重复账号；0.1.12 修了设备凭据损坏时的错误文案；0.1.11 吸收了
 > [qaz139688/magpie-croli](https://github.com/qaz139688/magpie-croli) 二改维护版的设备签名、
 > 登录续期持久化与客户端门槛识别，清单与差异见 [CHANGELOG.md](./CHANGELOG.md) 的 0.1.11 一节。
 
