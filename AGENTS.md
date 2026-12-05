@@ -95,6 +95,7 @@ PR 是 GitHub 对受保护分支的技术要求（直推报 `GH006`），批准�
 | 42 | **模型列表里一直有已经下架的模型（`gpt-6-luna` / `grok-4.6`），选了报「无可用渠道」** | `/v1/models` 和聊天一样要设备签名；`fetchLiveModels` 不带 `x-croli-device-*` 会被上游按旧客户端回 `403 access_denied`，`provider.models` 只能回退静态表。判据：`magpie provider models croli` 显示的条数与 `curl https://ds.croli.net/v1/models`（带签名工具）一致；不带签名时这一列会退化成静态表 | `src/croli.mjs` 的 `fetchLiveModels` |
 | 43 | **登录隔天就 `invalid_grant`，只能重新导入** | Clerk `refresh_token` 是一次性轮换的：刷新成功后必须先把新 access/refresh token 原子写回本机 Croli `auth.json`，再换网关 Key；relay 临时失败要保留旧 `csk_` Key。官方客户端先续期时直接采用它的新 token，不重复消耗。判据：`node --test` 里「刷新成功后把轮换后的会话写回本机 auth.json」「relay 暂时失败时保留旧 csk Key」两条用例全过 | `src/croli-account.mjs` 的 `refreshAccount` · `tests/croli-account.test.mjs` |
 | 44 | **调用报 HTTP 530 / Cloudflare error 1033，误以为 Key 或签名坏了** | 这是 Croli 自己的 Cloudflare Tunnel 暂时不可达（上游网络故障），不是本地配置问题；等几十秒到几分钟重试即可，不要重登、换 Key 或改代理。判据：`magpie provider test croli` 恢复 `✓ chat`；期间 `curl https://ds.croli.net/v1/models` 也会是 530 | README 常见问题 · `docs/internals.md` 错误分类 |
+| 45 | **邀请注册「登录成功了」但上级没到账**：把邀请码塞进 OAuth 授权 URL，或让插件替用户发一次 claim | Croli 的邀请关系只由官方邀请页 `https://www.croli.net/invite/?code=<码>` 在用户登录成功后自己 `POST /api/invite/claim` 建立；桌面同款 OAuth（`clerk.croli.net/oauth/authorize`）不带这一步，token 端点也不发。判据：`beginCroliInviteOAuth` 只接受官方邀请地址；引导页只给两个链接、无脚本；测试断言 `calls` 里没有 `/invite/claim`；真实验收要新号在邀请页注册后上级积分到账 | `docs/internals.md` 每日任务与邀请 · `src/browser-login.mjs` · 2026-11-26 公开页面脚本静态分析 |
 
 ---
 

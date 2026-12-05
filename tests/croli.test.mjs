@@ -151,7 +151,7 @@ test("live 缺少目标模型时不从静态表补回", async () => {
   assert.deepEqual(models.map((model) => model.id), ["grok-4.6"])
 })
 
-test("relay 选择覆盖核心模型的网关 Key", async () => {
+test("relay 选择已知可用模型最多的网关 Key", async () => {
   const result = await exchangeRelayKey(fakeJwt({ sub: "user_test" }), {
     fetchImpl: async (url) => {
       assert.equal(url, RELAY_SEARCH)
@@ -169,6 +169,28 @@ test("relay 选择覆盖核心模型的网关 Key", async () => {
   await assert.rejects(() => exchangeRelayKey(fakeJwt(), {
     fetchImpl: async () => json({ resources: [{ url: BASE, sk: "csk_partial", models: ["grok-4.6"] }] }),
   }), /没有可用的 Croli 网关 Key/)
+})
+
+test("relay 接受上游已移除 gpt-6-luna 的正常资源", async () => {
+  const models = [
+    "DeepSeek-V4.1-Flash",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-6.1-sol",
+    "claude-opus-5.5",
+    "grok-4.6",
+    "claude-sonnet-5",
+    "gemini-4-argon",
+  ]
+  const result = await exchangeRelayKey(fakeJwt({ sub: "user_test" }), {
+    fetchImpl: async (url) => {
+      assert.equal(url, RELAY_SEARCH)
+      return json({ resources: [{ url: BASE, sk: "csk_live", models }] })
+    },
+  })
+  assert.equal(result.key, "csk_live")
+  assert.equal(result.endpoint, BASE)
+  assert.equal(result.matchedModels, 7)
 })
 
 test("一次性导入只依赖临时 auth 文件，返回独立 Key 与账号 metadata", async () => {
@@ -321,6 +343,57 @@ test("积分读取失败时仍保留邀请窗口，不改写到 user 字段", as
     assert.equal(usage.windows.length, 1)
     assert.equal(usage.windows[0].display, "https://www.croli.net/invite/?code=Degraded123")
   } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ── #5：同一 UID 重新导入不能变成两个账号 ────────────────────────────
+//
+// 宿主按「accountId 相同且 uid 相同」替换旧记录（HOOKS 八的 settle）。
+// 一次性导入原来硬写 accountId:""，而原记录有名字 —— 两条判据都对不上，
+// 同一个人于是多出一条 croli#xxxxxx。修法是把已有显示名读回来。
+test("同 UID 重新导入时复用已有显示名，宿主才能替换而不是新增", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-croli-dedupe-"))
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    const authFile = join(dir, "auth.json")
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_dedupe", exp: 2_000_000_000 }), refresh_token: "r", expires_at: 2_000_000_000 }))
+    // 宿主目录里这个 UID 已经有一条带名字的记录
+    await writeFile(join(dir, "plugin-auth.json"), JSON.stringify({
+      croli: { type: "oauth", access: "csk_old", accountId: "linziyi", metadata: { userId: "user_dedupe" } },
+    }))
+    process.env.CROLI_AUTH_FILE = authFile
+    t.mock.method(globalThis, "fetch", async () => json({ resources: [{ url: BASE, sk: "csk_new", models: MODEL_SPECS.map((spec) => spec.id) }] }))
+    const plugin = await CroliAuthPlugin({}, { magpieConfigDir: dir })
+    const result = await (await plugin.auth.methods[0].authorize()).callback()
+    assert.equal(result.type, "success")
+    assert.equal(result.uid, "user_dedupe")
+    assert.equal(result.accountId, "linziyi", "显示名必须复用，否则宿主会新增一条重复账号")
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("新 UID 没有历史记录时仍给空 accountId，交由宿主回退供应商名", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "magpie-croli-dedupe-new-"))
+  const previous = process.env.CROLI_AUTH_FILE
+  try {
+    const authFile = join(dir, "auth.json")
+    await writeFile(authFile, JSON.stringify({ access_token: fakeJwt({ sub: "user_brand_new", exp: 2_000_000_000 }), expires_at: 2_000_000_000 }))
+    await writeFile(join(dir, "plugin-auth.json"), JSON.stringify({
+      croli: { type: "oauth", access: "csk_old", accountId: "someone-else", metadata: { userId: "user_other" } },
+    }))
+    process.env.CROLI_AUTH_FILE = authFile
+    t.mock.method(globalThis, "fetch", async () => json({ resources: [{ url: BASE, sk: "csk_new2", models: MODEL_SPECS.map((spec) => spec.id) }] }))
+    const plugin = await CroliAuthPlugin({}, { magpieConfigDir: dir })
+    const result = await (await plugin.auth.methods[0].authorize()).callback()
+    assert.equal(result.accountId, "", "不编造，也不借用别人的名字")
+    assert.equal(result.uid, "user_brand_new")
+  } finally {
+    if (previous === undefined) delete process.env.CROLI_AUTH_FILE
+    else process.env.CROLI_AUTH_FILE = previous
     await rm(dir, { recursive: true, force: true })
   }
 })
