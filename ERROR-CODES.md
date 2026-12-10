@@ -57,6 +57,7 @@
 |---|---|---|---|---|---|
 | `sign_in_required` | 401 | ❌ | ❌（要人重新登录） | 没有凭据 / 从未登录 | 插件拿不到 cookie |
 | `session_expired` | 401 | ❌ | ✅ | 凭据失效 | 上游回 401/403，空 body |
+| `account_banned` | **400** | ❌ | ❌（要停用这个账号） | 上游**明确停用**这个账号 | `403/401` + `User has been banned`；不能落 401（触发续期）或原样 403（不在分流表，会继续重试） |
 | `audit_blocked` | 400 | ❌ | ❌ | 内容被上游风控拦 | `AuditFailed` / 「暂时无法回答此问题」 |
 | `invalid_request` | 400 | ❌ | ❌ | 参数或 schema 不合法 | 上游 `400 InvalidArgument` |
 | `model_not_found` | 404 | ❌ | 换模型 ✅ | 模型不存在或该模型不可用 | 上游明确说不认识这个 model_id |

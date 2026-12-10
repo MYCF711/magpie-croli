@@ -109,6 +109,54 @@ export function classifyAccountError(status, body) {
 }
 
 /**
+ * 上游明确「停用了这个账号」时，把它改写成本插件自己的 400 + account_banned。
+ *
+ * 为什么不是原样透传 403：403 不在宿主的分流表里（ERROR-CODES §2 没有 403 这一行），
+ * 结果是「按普通上游错误处理」——对一个再也不会好的账号继续重试。
+ * 也不是 401：401 会触发凭据续期 / 换号，对封禁账号是徒劳。
+ * 400 的宿主语义是「不换号、不换模型、原样透出」，正是这里想要的。
+ *
+ * 只读 clone 出来的文本，原 Response 不动；不是封禁则返回 null，调用方继续走原有分支。
+ *
+ * @param {Response} res 上游响应
+ * @returns {Promise<Response|null>}
+ */
+export async function accountBanResponse(res) {
+  const status = Number(res?.status)
+  if (status !== 401 && status !== 403) return null
+  let raw
+  try {
+    raw = await res.clone().text()
+  } catch {
+    return null
+  }
+  let parsed = raw
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    // 非 JSON 就按纯文本判，matchesBan 对字符串同样成立
+  }
+  if (classifyAccountError(status, parsed) !== CODES.accountBanned) return null
+
+  const headers = new Headers(res.headers)
+  // body 换成了 JSON，旧的长度 / 编码声明不再成立
+  headers.delete("content-length")
+  headers.delete("content-encoding")
+  headers.set("content-type", "application/json; charset=utf-8")
+  headers.set("x-magpie-vendor-status", String(status))
+  const body = JSON.stringify({
+    error: {
+      code: CODES.accountBanned,
+      type: CODES.accountBanned,
+      status: 400,
+      // R7：必须保留上游原文，否则用户只知道「被封了」却不知道原文长什么样
+      message: `${ACCOUNT_BANNED_MESSAGE}上游原文：${errorText(parsed).slice(0, 300)}`,
+    },
+  })
+  return new Response(body, { status: 400, statusText: "Bad Request", headers })
+}
+
+/**
  * 错误码词表：status 决定宿主如何分流，code 供程序判断，message 给人看。
  */
 export const CODES = Object.freeze({

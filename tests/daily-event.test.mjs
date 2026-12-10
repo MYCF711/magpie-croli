@@ -148,3 +148,55 @@ test("纯 API Key 账户没有签到凭证，不打任何上游请求", async ()
     globalThis.fetch = restored
   }
 })
+
+// ── 维护者补测（PR #18 吸收时追加，@hawkz3d 署名见 CHANGELOG）────────────────
+//
+// 上面 4 条**只证明了「签到不许发」**，一条都没有证明「真实对话仍然会发」。
+// 这构成半个门禁：把 loader 里 trackConversation 整段删掉，上面 4 条照样全绿
+// （已用变异测试确认）。而 PR 说明里宣称覆盖了三类：
+// 「签到零事件 / 真实流 1 次 / 无终止标记 0 次」—— 后两类当时并不存在。
+//
+// 本条补的就是缺的那一半：**真实流出现终止标记 → 恰好上报 1 次**。
+
+test("真实流出现终止标记后，恰好上报一次每日首聊事件", async () => {
+  const plugin = await CroliAuthPlugin({}, { magpieConfigDir: "/nonexistent", inviteCacheDir: "/nonexistent" })
+  const { fetchImpl, calls } = makeFetch()
+  // 聊天走上游 200 + SSE：最后一帧带 [DONE]，trackConversation 据此判定「这轮真的跑完了」。
+  const chatFetch = async (input, init = {}) => {
+    const url = String(input instanceof Request ? input.url : input)
+    // ops 请求交给 fetchImpl 记账，这里不要重复 push，否则一次事件会被数成两次。
+    if (url.startsWith(OPS_HOME_URL) || url.includes("/v1/ops/")) return fetchImpl(input, init)
+    calls.push({ url, method: init.method || "GET" })
+    const sse = [
+      'data: {"choices":[{"delta":{"content":"hi"}}]}',
+      "",
+      'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"total_tokens":3}}',
+      "",
+      "data: [DONE]",
+      "",
+    ].join("\n")
+    return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } })
+  }
+
+  const restored = globalThis.fetch
+  globalThis.fetch = chatFetch
+  try {
+    const loaded = await plugin.auth.loader(async () => auth)
+    const response = await loaded.fetch(`${_internal.BASE}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "croli/gemini-4-argon", messages: [{ role: "user", content: "hi" }], stream: true }),
+    })
+    assert.equal(response.status, 200)
+    // 必须把流读干：trackConversation 的 flush() 只在流被消费到底时才跑。
+    await response.text()
+    // 上报是 flush 里的微任务，等它落地。
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    const events = calls.filter((c) => c.url.startsWith(OPS_EVENTS_URL))
+    assert.equal(events.length, 1, `真实对话完成后必须恰好上报 1 次，实际 ${events.length} 次`)
+    assert.equal(events[0].method, "POST")
+  } finally {
+    globalThis.fetch = restored
+  }
+})
