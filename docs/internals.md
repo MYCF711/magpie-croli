@@ -116,6 +116,9 @@ DSH / 其他 OpenAI 客户端
 - 本机设备凭据损坏（凭据管理器里有，但解不成 PKCS#8）：400 可读文案，插件侧 `code: device_key_corrupt`，
   原始 OpenSSL 错误（`ERR_OSSL_*`）只在 `cause` 里；同样不标账号失效。
 - 模型 400 且明确模型不可用：改 404，只搁置模型。
+- 上游**明确停用这个账号**（`403/401` + `User has been banned` 一类）：改 **400 + `code: account_banned`**，
+  原状态码留在 `x-magpie-vendor-status`。不落 401（会触发续期 / 换号）、不透传 403
+  （不在宿主分流表里，会当普通错误继续重试）；只有「停用账号」这一条路，见 `ERROR-CODES.md` §3。
 - 网络错误：503；超时：504。
 - 额度 JWT 失效：只影响额度卡片，不把网关 Key 标记失效。
 - 账户接口 `401 unauthenticated`（JWT 的 `exp` 还没到也可能出现）：**先按账号

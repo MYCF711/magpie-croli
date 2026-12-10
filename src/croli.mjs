@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { rawCredentialOf } from "./credential.mjs"
-import { CODES, OFFICIAL_UA, errorResponse, errorText, readBody } from "./http.mjs"
+import { CODES, OFFICIAL_UA, accountBanResponse, errorResponse, errorText, readBody } from "./http.mjs"
 import { deviceSignHeaders } from "./device-sign.mjs"
 import { ensureStreamUsage, rewriteJsonBody, stripModelPrefix } from "./request-rewrite.mjs"
 import { rewriteRefusal } from "./status.mjs"
@@ -309,6 +309,11 @@ export async function forwardRequest(input, init, auth, { fetchImpl = fetch, inc
       signal: init?.signal ?? request?.signal ?? AbortSignal.timeout(300_000),
       redirect: "error",
     })
+    // 账号被上游明确停用：必须在 rewriteRefusal 之前判，且不能用 401/403 透传。
+    // 403 不在宿主分流表里（当普通错误继续重试），401 会触发续期 / 换号 ——
+    // 对一个再也不会好的账号，两者都是徒劳。见 ERROR-CODES §2 的 400 行。
+    const banned = await accountBanResponse(response)
+    if (banned) return banned
     return rewriteRefusal(response)
   } catch (error) {
     const timeout = error?.name === "TimeoutError" || error?.name === "AbortError"

@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 const CODES = new Set([
   "sign_in_required",
   "session_expired",
+  "account_banned",
   "audit_blocked",
   "invalid_request",
   "model_not_found",

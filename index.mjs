@@ -484,16 +484,10 @@ export const CroliAuthPlugin = async (_ctx = {}, _options = {}) => {
           try {
             const result = await checkinToday(auth)
             usageCache.clear(key)
-            // 每日首聊任务只需账户凭证上报一次 agent_turn_completed 事件，服务端自动发放。
-            // 上游给模型接口加了设备签名门槛后，真实对话可能拿不到，签到后顺手把当天任务结掉。
-            try {
-              const chat = await recordDailyConversation(auth, "croli-checkin", {})
-              if (chat?.status === "claimed") {
-                result.message = `${result.message} · 每日首次对话 +${chat.credit}`
-              }
-            } catch {
-              // 任务上报失败不影响签到结果。
-            }
+            // 每日首聊只由**真实对话**完成后上报（见 loader 里的 trackConversation）。
+            // 这里曾在上游加了设备签名门槛后「签到顺手把当天任务结掉」——那等于在
+            // 用户一句话没说的情况下谎报一次 agent_turn_completed。上游按账号处置时，
+            // 「做不到事实就不要发」比多拿几分重要；这段注释保留是为了防止它再被加回来。
             if (option("invite_preferred", true)) {
               try {
                 const invite = await ensureInvite(auth, { cacheDir: _options.inviteCacheDir })
