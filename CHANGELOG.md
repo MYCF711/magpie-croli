@@ -1,5 +1,56 @@
 # 更新记录
 
+## 未发布（本分支）
+
+**两处改动：停止谎报每日首聊；把「账号封禁」从「登录失效」里分出来**
+
+### 1. 签到不再顺手上报「已完成对话」
+
+`checkin()` 成功后会额外调用 `recordDailyConversation(auth, "croli-checkin", {})`，
+向 `/v1/ops/events` 发一条 `agent_turn_completed`。原注释写明了动机：
+「上游给模型接口加了设备签名门槛后，真实对话可能拿不到，签到后顺手把当天任务结掉」。
+
+问题在于：**用户当天可能一句话都没说**，插件仍向上游上报「完成了一次对话」。
+上游按账号维度做处置时，这类事件的性价比是负的 —— 说谎一次是自曝，说 N 天是递证据。
+而且此前已把该事件的 `eventId` 前缀与 `metadata.source` 洗成中性 `client-`，
+等于把伪造痕迹洗干净后继续天天发，比之前更难被人工发现，但**更难被人工发现 ≠ 更安全**。
+
+现在只保留真实路径：`loader` 里 `trackConversation` 确认流出现终止标记后才上报
+（`index.mjs` 注释「每日首聊只由真实对话完成后上报」）。拿不到就如实不报。
+`checkin` 的 option 文案同步改成「签到本身不会触发首聊上报」。
+
+### 2. `403` / `401` 里区分「账号被停用」与「登录失效」
+
+新增 `CODES.accountBanned`（`account_banned`）与 `classifyAccountError(status, body)`。
+
+**为什么不并进 `sessionExpired`**：封禁是账号级处置，重新登录无效；会话过期重登录有效。
+两者修复方向相反，合并后宿主会拿「重新登录」去修一个修不了的问题，
+并把真实原因藏起来 —— 用户只会看到「登录又失效了，再登一次吧」。
+
+实现要点：
+- 主体限定（`user` / `account`）＋ 明确 `has been / is / was banned` 紧邻匹配，
+  不是「出现过 banned 就算」，避免把引用该词的长句判成封禁；
+- 排除三类误判：引号包裹的示例句、`quote:` / `例如` 等引用语境前缀、
+  `banned from this model / the free tier` 这类范围限定（那是模型级 / 套餐级，不是账号级）；
+- 支持 `new_api_error: <payload>` 包装与结构化 JSON（递归收集字符串叶子）；
+- 中文措辞（`用户/账号…已被封禁`）。
+
+配套改动：`forwardRequest` 命中该类错误时返回 **400 + `account_banned`**
+（而非透传 401），并保留 `x-magpie-vendor-status` 供诊断 ——
+401 会触发宿主凭据续期或换号，对封禁账号是徒劳的重试。
+
+测试：`tests/http.test.mjs` +8 例（含引用语境、范围限定、结构化包装、
+「封禁优于 401 登录错误」优先级）；`tests/daily-event.test.mjs` 4 例
+（签到零事件、真实流 1 次、无终止标记 0 次）。
+
+验证：`node --test tests/*.test.mjs` → **478/478**；
+`check.mjs` / `check-ua.mjs` / `check-error-codes.mjs` 均 0 失败。
+
+> 说明：本分支**不含**按平台派生 User-Agent 的改动。那份改动依据的是
+> 「官方 Linux 端按 `process.platform` 选 UA」这一判据，事后取证发现该判据不成立
+> （`signInUserAgent()` 只被 2 处调用且被 `isSignInHost()` 门控，其中一处带
+> `types: ["mainFrame"]`，只作用于登录页主框架，与业务 API 无关），已撤回。
+
 ## 0.1.18 — 2026-12-06
 
 **修 0.1.11 引入的回归：没有设备凭据的机器上，请求根本发不出去**

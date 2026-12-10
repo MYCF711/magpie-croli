@@ -13,6 +13,7 @@ import {
   abortSignal,
   retryAfter,
   isLoginBroken,
+  classifyAccountError,
 } from "../src/http.mjs"
 
 test("CODES 提供稳定且不可变的错误码词表", () => {
