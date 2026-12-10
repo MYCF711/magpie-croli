@@ -2,6 +2,40 @@
 
 ## 未发布（本分支）
 
+### 3. 采纳 Issue #19 的两条零成本建议（文档 / 注释）
+
+来自 [Issue #19](https://github.com/MYCF711/magpie-croli/issues/19)（@hawkz3d）。
+那条 issue 是经验贴，其中可执行的部分里，这两条**没有任何人为它付代价**，直接做：
+
+- **`src/http.mjs` 的 `OFFICIAL_UA` 注释与值不符**：注释原文写「完整合法的 **Chrome** UA」，
+  值却是 `… rv:140.0) Gecko/20100101 Firefox/140.0`（历史上确实是 Chrome/131，
+  0.1.11 吸收二改维护版时换成了 Firefox，注释没跟着改）。改成如实描述，
+  并把 Issue #19 附录 F.2 的实测一并写进注释：Node 的 fetch 会强制补
+  `accept-language: *` 与孤立的 `sec-fetch-mode: cors`，头序是 Node 顺序 ——
+  也就是说「声明 Firefox 却发星号 accept-language」这组不一致**能被静态检查区分出来**。
+  同时写明取舍：目前没有上游据此判定的证据，所以不为「更像真的」去自写 `node:http`
+  请求（要重做 keep-alive / 超时 / 流式 / abort，代价大于收益）；拿到证据再改。
+
+- **README 补「设备私钥不要跨机拷贝」**：`device_id = sha256(未压缩公钥点)`，
+  私钥决定设备身份。原文只说了「换机器重新登录即可」，没说「**不要**把私钥拷过去」——
+  而跨机拷贝等于让同一台「设备」同时出现在两个地方，免费池的限额维度正是设备
+  （上游原文 `Too many accounts have used the free model service on this computer`）。
+  已补一节，并说明插件本身不做磁盘缓存、不落明文，请不要手动导出/导入这份凭据。
+
+**未采纳的**（说明理由，不静默跳过）：
+
+- **按 `process.platform` 派生 UA**：作者自己在 PR #18 里撤回了 ——
+  `signInUserAgent()` 只被 2 处调用且被 `isSignInHost()` 门控（只对 Google 登录页），
+  与业务 API 无关。判据不成立，不做。
+- **给 `check-ua.mjs` 加平台一致性判据**：同上，前提已被证伪；加了等于把错误判据固化成门禁。
+- **`check-ua.mjs` 把「查不到的」写进自述**：现状第 18–19 行已经写了
+  「查不到的：UA 在运行期才拼出来、或从配置读的，静态扫描看不见」，作者附录 F 的建议
+  已被覆盖，不需要再改。
+- **把 Issue #19 的逆向结论整篇收进仓库**：`CONTRIBUTING.md` §三明确「不收经验之谈」，
+  且 §二要求每条结论能追到官方锚点或标「补充」+ 带判据。issue 留着比搬进仓库好维护。
+
+
+
 **两处改动：停止谎报每日首聊；把「账号封禁」从「登录失效」里分出来**
 
 > 来自 [PR #18](https://github.com/MYCF711/magpie-croli/pull/18)，作者

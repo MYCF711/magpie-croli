@@ -176,7 +176,7 @@ export const CODES = Object.freeze({
 })
 
 /**
- * 官方网页客户端的 User-Agent —— 完整合法的 Chrome UA，**不是** `<包名>/<版本号>`。
+ * 出站 User-Agent —— 完整合法的浏览器 UA（当前是 Firefox 形态），**不是** `<包名>/<版本号>`。
  *
  * 上游网关按 `<product>/<version>` 形态识别「第三方客户端」，命中即回
  * `403 {"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}` ——
@@ -186,6 +186,17 @@ export const CODES = Object.freeze({
  * 厂商有 App / CLI 客户端时，把这一个常量换成那个客户端的 UA
  * （`WorkBuddy/<app> … CLI/<ver>`、`aipy-pro/…`、`Loomy|Desktop|Electron|macOS`），
  * 别在这里留 `<包名>/<version>`。判据：`node scripts/check-ua.mjs` 退出 0。
+ *
+ * ⚠️ 已知不自洽（Issue #19 附录 F.2，本地可复现）：这里声明的是浏览器 UA，
+ * 但 Node 的 fetch 会**强制补上** `accept-language: *` 与孤立的
+ * `sec-fetch-mode: cors`，并且头序是 Node 顺序 —— 真 Firefox 从不发星号
+ * accept-language，有 Mode 却没有 Dest / Site。也就是说这组头**能被静态检查区分出来**。
+ *
+ * 取舍写明：目前没有网关按这组不一致判定拒绝的实测证据（无论是拒绝还是通过），
+ * 所以**不**为了「更像真的」去自写 `node:http` 请求 —— 那要重做 keep-alive、
+ * 超时、流式与 abort，代价大于收益。哪天拿到上游区分的证据，再改这里。
+ * 要完全控制线格式只能走 `node:http` / `node:https`：Node 的 fetch 删不掉
+ * 这几个头（`headers: { "user-agent": undefined }` 会发出字面量 "undefined"）。
  */
 export const OFFICIAL_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
